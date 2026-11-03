@@ -6,10 +6,7 @@ Class {
 		'lastMenuShown',
 		'inputStream',
 		'cursorHidden',
-		'programs'
-	],
-	#pools : [
-		'GSpawnFlags'
+		'terminalBackend'
 	],
 	#category : 'Vte-Spec-Adapter',
 	#package : 'Vte-Spec',
@@ -28,7 +25,9 @@ GtkTerminalAdapter >> addModelTo: vteTerminal [
 
 	super addModelTo: vteTerminal.
 	
-	vteTerminal connectChildExited: [ :status | self announceChildExited: status ].
+	self terminalBackend
+		connectChildExitedOn: vteTerminal
+		do: [ :status | self announceChildExited: status ].
 	
 	self presenter decorations do: [ :each | 
 		each configure: vteTerminal withinAdapter: self ].
@@ -331,11 +330,8 @@ GtkTerminalAdapter >> showCursor [
 
 { #category : 'private' }
 GtkTerminalAdapter >> sigterm: pid [
-	"#define SIGTERM 15"
 
-	^ self 
-		ffiCall: #(int kill(int pid, int 15)) 
-		module: LibC
+	^ self terminalBackend terminateProcess: pid
 ]
 
 { #category : 'api' }
@@ -357,40 +353,20 @@ GtkTerminalAdapter >> spawnAsync: aCommand workingDirectory: workingDirectory ar
 
 { #category : 'api' }
 GtkTerminalAdapter >> spawnAsync: aCommand workingDirectory: workingDirectory arguments: aCollection ready: readyBlock [
-	| readyCallback |
 
-	programs ifNil: [ programs := OrderedCollection new ].
-	readyCallback := GCallback 
-		signature: #(void (void *selfHandle, int pid, void *error, gpointer user_data)) 
-		block: [ :selfHandle :pid :error :user_data | 
-			error isNull ifFalse: [ 
-				self error: ('Spawn failed: {1}' format: { (GError fromHandle: error) messageString }) ].
-			programs add: { aCommand. pid }.
-			readyBlock cull: aCommand cull: pid ]. 
-
-	self innerWidgetDo: [ :w | 
-		w 
-			spawnAsyncDefaultWorkingDirectory: workingDirectory 
-			command: aCommand
-			arguments: (aCollection ifNil: [ #() ])
-			spawnFlags: G_SPAWN_DEFAULT
-			childSetup: ExternalAddress null 
-			childSetupData:  ExternalAddress null  
-			childDestroyNotify: GCallback null
-			timeout: -1 
-			cancellable: ExternalAddress null
-			callback: readyCallback
-			data: ExternalAddress null ]
+	self innerWidgetDo: [ :w |
+		self terminalBackend
+			spawnAsync: aCommand
+			on: w
+			workingDirectory: workingDirectory
+			arguments: aCollection
+			ready: readyBlock ]
 ]
 
 { #category : 'api' }
 GtkTerminalAdapter >> terminateAllSpawns [
 
-	programs ifNil: [ ^ self ].
-	
-	programs do: [ :eachTuple |
-		logger debug: 'Terminating: ',  eachTuple first.
-		self sigterm: eachTuple second ]
+	terminalBackend ifNotNil: [ terminalBackend terminateAllSpawns ]
 ]
 
 { #category : 'configuring' }
@@ -402,7 +378,7 @@ GtkTerminalAdapter >> triggerHyperlinkPressed: aLink [
 { #category : 'building' }
 GtkTerminalAdapter >> widgetClass [
 
-	^ VteTerminal
+	^ self terminalBackend widgetClass
 ]
 
 { #category : 'building' }
@@ -429,4 +405,16 @@ GtkTerminalAdapter >> wrapWord: aString [
 	^ aString size <= maxChars 
 		ifTrue: [ aString ]
 		ifFalse: [ aString withNoLineLongerThan: maxChars ].
+]
+
+{ #category : 'private - accessing' }
+GtkTerminalAdapter >> terminalBackend [
+
+	^ terminalBackend ifNil: [ terminalBackend := GtkTerminalBackend forCurrentPlatform ]
+]
+
+{ #category : 'api' }
+GtkTerminalAdapter >> feedChild: aString [
+
+	self innerWidgetDo: [ :w | w feedChild: aString ]
 ]
