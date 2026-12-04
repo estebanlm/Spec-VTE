@@ -1,5 +1,5 @@
-#include "pulsar-terminal.h"
-#include "pulsar-pty.h"
+#include "conpty-terminal.h"
+#include "conpty-pty.h"
 #include <vterm.h>
 #include <math.h>
 #include <string.h>
@@ -8,7 +8,7 @@
 #define OUTPUT_LIMIT (1024 * 1024)
 typedef struct { int cols; VTermScreenCell cells[]; } HistoryLine;
 typedef struct Session Session;
-struct _PulsarTerminal {
+struct _ConptyTerminal {
     GtkDrawingArea parent_instance;
     VTerm *vt;
     VTermScreen *screen;
@@ -26,7 +26,7 @@ struct _PulsarTerminal {
 struct Session {
     gint references;
     GWeakRef widget;
-    PulsarPty *pty;
+    ConptyPty *pty;
     GAsyncQueue *writes;
     GMutex output_lock;
     GCond output_drained;
@@ -34,7 +34,7 @@ struct Session {
     gboolean scheduled, stopping;
     GThread *reader, *writer;
 };
-G_DEFINE_TYPE(PulsarTerminal, pulsar_terminal, GTK_TYPE_DRAWING_AREA)
+G_DEFINE_TYPE(ConptyTerminal, conpty_terminal, GTK_TYPE_DRAWING_AREA)
 enum { CHILD_EXITED, BELL, N_SIGNALS };
 static guint signals[N_SIGNALS];
 static const char stop_write;
@@ -44,10 +44,10 @@ static void session_unref(gpointer data) {
     g_weak_ref_clear(&s->widget);
     g_async_queue_unref(s->writes); g_byte_array_unref(s->output);
     g_mutex_clear(&s->output_lock); g_cond_clear(&s->output_drained);
-    pulsar_pty_free(s->pty); g_free(s);
+    conpty_pty_free(s->pty); g_free(s);
 }
 
-static void update_adjustment(PulsarTerminal *t) {
+static void update_adjustment(ConptyTerminal *t) {
     double old_upper = gtk_adjustment_get_upper(t->adjustment);
     double old_value = gtk_adjustment_get_value(t->adjustment);
     gboolean at_end = old_value >= old_upper - t->rows - 0.5;
@@ -57,11 +57,11 @@ static void update_adjustment(PulsarTerminal *t) {
 }
 static int damage(VTermRect rect, void *user) { (void)rect; gtk_widget_queue_draw(GTK_WIDGET(user)); return 1; }
 static int move_cursor(VTermPos pos, VTermPos old, int visible, void *user) {
-    (void)old; PulsarTerminal *t = user; t->cursor = pos; t->cursor_visible = visible;
+    (void)old; ConptyTerminal *t = user; t->cursor = pos; t->cursor_visible = visible;
     gtk_widget_queue_draw(GTK_WIDGET(t)); return 1;
 }
 static int property(VTermProp prop, VTermValue *value, void *user) {
-    PulsarTerminal *t = user;
+    ConptyTerminal *t = user;
     if (prop == VTERM_PROP_CURSORVISIBLE) t->cursor_visible = value->boolean;
     if (prop == VTERM_PROP_ALTSCREEN) { t->alternate = value->boolean; t->selected = FALSE; update_adjustment(t); }
     if (prop == VTERM_PROP_MOUSE) t->mouse_mode = value->number;
@@ -69,7 +69,7 @@ static int property(VTermProp prop, VTermValue *value, void *user) {
 }
 static int bell(void *user) { g_signal_emit(user, signals[BELL], 0); return 1; }
 static int push_line(int cols, const VTermScreenCell *cells, void *user) {
-    PulsarTerminal *t = user;
+    ConptyTerminal *t = user;
     HistoryLine *line = g_malloc(sizeof *line + (size_t)cols * sizeof *cells);
     line->cols = cols; memcpy(line->cells, cells, (size_t)cols * sizeof *cells);
     g_queue_push_tail(&t->history, line);
@@ -79,7 +79,7 @@ static int push_line(int cols, const VTermScreenCell *cells, void *user) {
     return 1;
 }
 static int pop_line(int cols, VTermScreenCell *cells, void *user) {
-    PulsarTerminal *t = user;
+    ConptyTerminal *t = user;
     HistoryLine *line = g_queue_pop_tail(&t->history);
     if (!line) return 0;
     memset(cells, 0, (size_t)cols * sizeof *cells);
@@ -91,15 +91,15 @@ static const VTermScreenCallbacks screen_callbacks = {
     .bell = bell, .sb_pushline = push_line, .sb_popline = pop_line
 };
 static void terminal_output(const char *bytes, size_t len, void *user) {
-    PulsarTerminal *t = user;
+    ConptyTerminal *t = user;
     if (t->session) g_async_queue_push(t->session->writes, g_bytes_new(bytes, len));
 }
-void pulsar_terminal_feed(PulsarTerminal *t, const char *bytes, gssize len) {
+void conpty_terminal_feed(ConptyTerminal *t, const char *bytes, gssize len) {
     if (!bytes) return;
     vterm_input_write(t->vt, bytes, len < 0 ? strlen(bytes) : (size_t)len);
     vterm_screen_flush_damage(t->screen); update_adjustment(t);
 }
-void pulsar_terminal_feed_child(PulsarTerminal *t, const char *bytes, gssize len) {
+void conpty_terminal_feed_child(ConptyTerminal *t, const char *bytes, gssize len) {
     if (bytes && t->session) terminal_output(bytes, len < 0 ? strlen(bytes) : (size_t)len, t);
 }
 static gboolean consume_output(void *data) {
@@ -108,13 +108,13 @@ static gboolean consume_output(void *data) {
     GByteArray *bytes = s->output; s->output = g_byte_array_new(); s->scheduled = FALSE;
     g_cond_broadcast(&s->output_drained);
     g_mutex_unlock(&s->output_lock);
-    PulsarTerminal *t = g_weak_ref_get(&s->widget);
-    if (t) { pulsar_terminal_feed(t, (const char *)bytes->data, bytes->len); g_object_unref(t); }
+    ConptyTerminal *t = g_weak_ref_get(&s->widget);
+    if (t) { conpty_terminal_feed(t, (const char *)bytes->data, bytes->len); g_object_unref(t); }
     g_byte_array_unref(bytes); return G_SOURCE_REMOVE;
 }
 static void *read_worker(void *data) {
     Session *s = data; char bytes[8192]; int n;
-    while ((n = pulsar_pty_read(s->pty, bytes, sizeof bytes)) > 0) {
+    while ((n = conpty_pty_read(s->pty, bytes, sizeof bytes)) > 0) {
         g_mutex_lock(&s->output_lock);
         while (s->output->len >= OUTPUT_LIMIT && !s->stopping) g_cond_wait(&s->output_drained, &s->output_lock);
         if (!s->stopping) {
@@ -138,7 +138,7 @@ static void *write_worker(void *data) {
         gpointer item = g_async_queue_pop(s->writes);
         if (item == &stop_write) break;
         GBytes *bytes = item; gsize len; const char *text = g_bytes_get_data(bytes, &len);
-        pulsar_pty_write(s->pty, text, len); g_bytes_unref(bytes);
+        conpty_pty_write(s->pty, text, len); g_bytes_unref(bytes);
     }
     return NULL;
 }
@@ -147,7 +147,7 @@ static gboolean child_done(void *data) {
     ExitEvent *event = data; Session *s = event->session;
     /* Flush the final buffer even if a pending output idle has not run yet. */
     consume_output(s);
-    PulsarTerminal *t = g_weak_ref_get(&s->widget);
+    ConptyTerminal *t = g_weak_ref_get(&s->widget);
     if (t) {
         if (t->session == s) { t->session = NULL; g_signal_emit(t, signals[CHILD_EXITED], 0, (int)event->status); }
         g_object_unref(t);
@@ -155,9 +155,9 @@ static gboolean child_done(void *data) {
     session_unref(s); g_free(event); return G_SOURCE_REMOVE;
 }
 static void *reap_worker(void *data) {
-    Session *s = data; uint32_t status = pulsar_pty_wait(s->pty);
+    Session *s = data; uint32_t status = conpty_pty_wait(s->pty);
     /* Drain reader remains active throughout ClosePseudoConsole. */
-    pulsar_pty_disconnect(s->pty);
+    conpty_pty_disconnect(s->pty);
     g_async_queue_push(s->writes, (gpointer)&stop_write);
     g_thread_join(s->writer); g_thread_join(s->reader);
     GSource *source = g_idle_source_new();
@@ -165,45 +165,45 @@ static void *reap_worker(void *data) {
     g_source_set_callback(source, child_done, event, NULL);
     g_source_attach(source, g_main_context_default()); g_source_unref(source); return NULL;
 }
-void pulsar_terminal_terminate(PulsarTerminal *t) {
+void conpty_terminal_terminate(ConptyTerminal *t) {
     if (t->spawning) t->stop_requested = TRUE;
     if (!t->session) return;
     g_mutex_lock(&t->session->output_lock);
     t->session->stopping = TRUE; g_cond_broadcast(&t->session->output_drained);
     g_mutex_unlock(&t->session->output_lock);
-    pulsar_pty_terminate(t->session->pty);
+    conpty_pty_terminate(t->session->pty);
 }
 
-typedef struct { char **argv; char *cwd; int cols, rows; PulsarSpawnCallback callback; void *data; } SpawnRequest;
+typedef struct { char **argv; char *cwd; int cols, rows; ConptySpawnCallback callback; void *data; } SpawnRequest;
 static void request_free(SpawnRequest *r) { g_strfreev(r->argv); g_free(r->cwd); g_free(r); }
 static void spawn_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancel) {
     (void)source; (void)cancel; SpawnRequest *r = data; char error[256];
-    PulsarPty *pty = pulsar_pty_open((const char *const *)r->argv, r->cwd, r->cols, r->rows, error, sizeof error);
+    ConptyPty *pty = conpty_pty_open((const char *const *)r->argv, r->cwd, r->cols, r->rows, error, sizeof error);
     if (pty) g_task_return_pointer(task, pty, NULL);
     else g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", error);
 }
 static void spawn_done(GObject *object, GAsyncResult *result, gpointer data) {
-    (void)data; PulsarTerminal *t = PULSAR_TERMINAL(object); GTask *task = G_TASK(result);
+    (void)data; ConptyTerminal *t = CONPTY_TERMINAL(object); GTask *task = G_TASK(result);
     SpawnRequest *r = g_task_get_task_data(task); GError *error = NULL;
-    PulsarPty *pty = g_task_propagate_pointer(task, &error); t->spawning = FALSE;
+    ConptyPty *pty = g_task_propagate_pointer(task, &error); t->spawning = FALSE;
     if (pty) {
         Session *s = g_new0(Session, 1); s->references = 1; s->pty = pty;
         s->writes = g_async_queue_new(); s->output = g_byte_array_new();
         g_mutex_init(&s->output_lock); g_cond_init(&s->output_drained); g_weak_ref_init(&s->widget, t);
         t->session = s;
-        pulsar_pty_resize(pty, t->cols, t->rows);
+        conpty_pty_resize(pty, t->cols, t->rows);
         s->reader = g_thread_new("conpty-read", read_worker, s);
         s->writer = g_thread_new("conpty-write", write_worker, s);
         g_thread_unref(g_thread_new("conpty-reap", reap_worker, s));
     }
     if (pty && (t->closing || t->stop_requested)) {
-        pulsar_terminal_terminate(t);
+        conpty_terminal_terminate(t);
         error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "Terminal stopped during process startup");
     }
-    if (r->callback) r->callback(t, pty && !error ? (int)pulsar_pty_pid(pty) : -1, error, r->data);
+    if (r->callback) r->callback(t, pty && !error ? (int)conpty_pty_pid(pty) : -1, error, r->data);
     g_clear_error(&error);
 }
-void pulsar_terminal_spawn_async(PulsarTerminal *t, const char *cwd, const char *const *argv, PulsarSpawnCallback callback, void *data) {
+void conpty_terminal_spawn_async(ConptyTerminal *t, const char *cwd, const char *const *argv, ConptySpawnCallback callback, void *data) {
     if (t->closing || t->session || t->spawning || !argv || !argv[0]) {
         GError *error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_PENDING, "Terminal already has a process or invalid command");
         if (callback) callback(t, -1, error, data);
@@ -217,7 +217,7 @@ void pulsar_terminal_spawn_async(PulsarTerminal *t, const char *cwd, const char 
     g_task_run_in_thread(task, spawn_worker); g_object_unref(task);
 }
 
-static gboolean cell_at(PulsarTerminal *t, int logical_row, int col, VTermScreenCell *cell) {
+static gboolean cell_at(ConptyTerminal *t, int logical_row, int col, VTermScreenCell *cell) {
     memset(cell, 0, sizeof *cell);
     if (col < 0 || col >= t->cols || logical_row < 0) return FALSE;
     int history = t->alternate ? 0 : (int)t->history.length;
@@ -233,7 +233,7 @@ static void color(cairo_t *cr, VTermScreen *screen, VTermColor c) {
     vterm_screen_convert_color_to_rgb(screen, &c);
     cairo_set_source_rgb(cr, c.rgb.red / 255., c.rgb.green / 255., c.rgb.blue / 255.);
 }
-static gboolean is_selected(PulsarTerminal *t, int row, int col) {
+static gboolean is_selected(ConptyTerminal *t, int row, int col) {
     if (!t->selected) return FALSE;
     int a = t->select_start_row * t->cols + t->select_start_col;
     int b = t->select_end_row * t->cols + t->select_end_col;
@@ -241,7 +241,7 @@ static gboolean is_selected(PulsarTerminal *t, int row, int col) {
     return p >= MIN(a,b) && p <= MAX(a,b);
 }
 static void draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, void *data) {
-    (void)data; PulsarTerminal *t = PULSAR_TERMINAL(area);
+    (void)data; ConptyTerminal *t = CONPTY_TERMINAL(area);
     VTermColor fg, bg; vterm_state_get_default_colors(t->state, &fg, &bg);
     color(cr, t->screen, bg); cairo_paint(cr);
     PangoLayout *layout = gtk_widget_create_pango_layout(GTK_WIDGET(t), NULL);
@@ -275,17 +275,17 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, void 
     }
     g_object_unref(layout);
 }
-void pulsar_terminal_set_size(PulsarTerminal *t, int cols, int rows) {
+void conpty_terminal_set_size(ConptyTerminal *t, int cols, int rows) {
     cols = CLAMP(cols, 1, 32767); rows = CLAMP(rows, 1, 32767);
     if (cols == t->cols && rows == t->rows) return;
     t->cols = cols; t->rows = rows; t->selected = FALSE;
     vterm_set_size(t->vt, rows, cols); vterm_screen_flush_damage(t->screen);
-    if (t->session) pulsar_pty_resize(t->session->pty, cols, rows);
+    if (t->session) conpty_pty_resize(t->session->pty, cols, rows);
     update_adjustment(t); gtk_widget_queue_draw(GTK_WIDGET(t));
 }
 static void resized(GtkDrawingArea *area, int width, int height, void *data) {
-    (void)data; PulsarTerminal *t = PULSAR_TERMINAL(area);
-    pulsar_terminal_set_size(t, MAX(1, width / t->cw), MAX(1, height / t->ch));
+    (void)data; ConptyTerminal *t = CONPTY_TERMINAL(area);
+    conpty_terminal_set_size(t, MAX(1, width / t->cw), MAX(1, height / t->ch));
 }
 static VTermModifier modifiers(GdkModifierType state) {
     return ((state & GDK_SHIFT_MASK) ? VTERM_MOD_SHIFT : 0) |
@@ -293,10 +293,10 @@ static VTermModifier modifiers(GdkModifierType state) {
            ((state & GDK_ALT_MASK) ? VTERM_MOD_ALT : 0);
 }
 static gboolean key_pressed(GtkEventControllerKey *controller, guint key, guint code, GdkModifierType state, void *data) {
-    (void)code; PulsarTerminal *t = data;
+    (void)code; ConptyTerminal *t = data;
     if ((state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) {
-        if (key == GDK_KEY_C || key == GDK_KEY_c) { pulsar_terminal_copy_clipboard(t, FALSE); return TRUE; }
-        if (key == GDK_KEY_V || key == GDK_KEY_v) { pulsar_terminal_paste_clipboard(t); return TRUE; }
+        if (key == GDK_KEY_C || key == GDK_KEY_c) { conpty_terminal_copy_clipboard(t, FALSE); return TRUE; }
+        if (key == GDK_KEY_V || key == GDK_KEY_v) { conpty_terminal_paste_clipboard(t); return TRUE; }
     }
     VTermKey vtkey = VTERM_KEY_NONE;
     switch (key) {
@@ -324,17 +324,17 @@ static gboolean key_pressed(GtkEventControllerKey *controller, guint key, guint 
     return FALSE;
 }
 static void commit(GtkIMContext *im, const char *text, gpointer data) {
-    (void)im; PulsarTerminal *t = data;
+    (void)im; ConptyTerminal *t = data;
     for (const char *p = text; *p; p = g_utf8_next_char(p)) vterm_keyboard_unichar(t->vt, g_utf8_get_char(p), VTERM_MOD_NONE);
 }
-static void focus_enter(GtkEventControllerFocus *c, void *data) { (void)c; gtk_im_context_focus_in(PULSAR_TERMINAL(data)->im); }
-static void focus_leave(GtkEventControllerFocus *c, void *data) { (void)c; gtk_im_context_focus_out(PULSAR_TERMINAL(data)->im); }
-static void point(PulsarTerminal *t, double x, double y, int *row, int *col) {
+static void focus_enter(GtkEventControllerFocus *c, void *data) { (void)c; gtk_im_context_focus_in(CONPTY_TERMINAL(data)->im); }
+static void focus_leave(GtkEventControllerFocus *c, void *data) { (void)c; gtk_im_context_focus_out(CONPTY_TERMINAL(data)->im); }
+static void point(ConptyTerminal *t, double x, double y, int *row, int *col) {
     *row = CLAMP((int)(y / t->ch), 0, t->rows - 1);
     *col = CLAMP((int)(x / t->cw), 0, t->cols - 1);
 }
 static void pressed(GtkGestureClick *g, int n, double x, double y, void *data) {
-    (void)n; PulsarTerminal *t = data; gtk_widget_grab_focus(GTK_WIDGET(t)); int row, col; point(t,x,y,&row,&col);
+    (void)n; ConptyTerminal *t = data; gtk_widget_grab_focus(GTK_WIDGET(t)); int row, col; point(t,x,y,&row,&col);
     guint button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g));
     GdkModifierType state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(g));
     if (t->mouse_mode && !(state & GDK_SHIFT_MASK)) {
@@ -346,13 +346,13 @@ static void pressed(GtkGestureClick *g, int n, double x, double y, void *data) {
     }
 }
 static void released(GtkGestureClick *g, int n, double x, double y, void *data) {
-    (void)n; (void)x; (void)y; PulsarTerminal *t = data;
+    (void)n; (void)x; (void)y; ConptyTerminal *t = data;
     if (t->selecting) t->selecting = FALSE;
     else if (t->mouse_mode) vterm_mouse_button(t->vt, gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g)), FALSE,
         modifiers(gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(g))));
 }
 static void motion(GtkEventControllerMotion *controller, double x, double y, void *data) {
-    PulsarTerminal *t = data; int row,col; point(t,x,y,&row,&col);
+    ConptyTerminal *t = data; int row,col; point(t,x,y,&row,&col);
     if (t->selecting) {
         t->select_end_row = row + (t->alternate ? 0 : (int)gtk_adjustment_get_value(t->adjustment));
         t->select_end_col = col; gtk_widget_queue_draw(GTK_WIDGET(t));
@@ -360,7 +360,7 @@ static void motion(GtkEventControllerMotion *controller, double x, double y, voi
         modifiers(gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller))));
 }
 static gboolean scroll(GtkEventControllerScroll *controller, double dx, double dy, void *data) {
-    (void)dx; PulsarTerminal *t = data;
+    (void)dx; ConptyTerminal *t = data;
     if (t->mouse_mode) {
         VTermModifier mod = modifiers(gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller)));
         int button = dy < 0 ? 4 : 5;
@@ -369,16 +369,16 @@ static gboolean scroll(GtkEventControllerScroll *controller, double dx, double d
     return TRUE;
 }
 static void paste_done(GObject *clipboard, GAsyncResult *result, void *data) {
-    PulsarTerminal *t = data; char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(clipboard), result, NULL);
+    ConptyTerminal *t = data; char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(clipboard), result, NULL);
     if (text) {
-        vterm_keyboard_start_paste(t->vt); pulsar_terminal_feed_child(t, text, -1); vterm_keyboard_end_paste(t->vt); g_free(text);
+        vterm_keyboard_start_paste(t->vt); conpty_terminal_feed_child(t, text, -1); vterm_keyboard_end_paste(t->vt); g_free(text);
     }
     g_object_unref(t);
 }
-void pulsar_terminal_paste_clipboard(PulsarTerminal *t) {
+void conpty_terminal_paste_clipboard(ConptyTerminal *t) {
     gdk_clipboard_read_text_async(gtk_widget_get_clipboard(GTK_WIDGET(t)), NULL, paste_done, g_object_ref(t));
 }
-void pulsar_terminal_copy_clipboard(PulsarTerminal *t, gboolean html) {
+void conpty_terminal_copy_clipboard(ConptyTerminal *t, gboolean html) {
     if (!t->selected) return;
     int a = t->select_start_row * t->cols + t->select_start_col;
     int b = t->select_end_row * t->cols + t->select_end_col;
@@ -402,7 +402,7 @@ void pulsar_terminal_copy_clipboard(PulsarTerminal *t, gboolean html) {
     } else gdk_clipboard_set_text(clipboard, text->str);
     g_string_free(text, TRUE);
 }
-void pulsar_terminal_set_colors(PulsarTerminal *t, const GdkRGBA *fg, const GdkRGBA *bg, const GdkRGBA *palette, gsize size) {
+void conpty_terminal_set_colors(ConptyTerminal *t, const GdkRGBA *fg, const GdkRGBA *bg, const GdkRGBA *palette, gsize size) {
     VTermColor f,b; vterm_state_get_default_colors(t->state, &f,&b);
     if (!fg && size >= 8) fg = &palette[7];
     if (!bg && size) bg = &palette[0];
@@ -415,42 +415,42 @@ void pulsar_terminal_set_colors(PulsarTerminal *t, const GdkRGBA *fg, const GdkR
     }
     gtk_widget_queue_draw(GTK_WIDGET(t));
 }
-char *pulsar_terminal_dup_text(PulsarTerminal *t) {
+char *conpty_terminal_dup_text(ConptyTerminal *t) {
     gsize capacity = ((gsize)t->cols * VTERM_MAX_CHARS_PER_CELL * 6 + 1) * t->rows + 1;
     char *text = g_malloc(capacity);
     size_t n = vterm_screen_get_text(t->screen, text, capacity - 1, (VTermRect){0,t->rows,0,t->cols});
     text[n] = 0; return text;
 }
-int pulsar_terminal_get_column_count(PulsarTerminal *t) { return t->cols; }
-int pulsar_terminal_get_row_count(PulsarTerminal *t) { return t->rows; }
-int pulsar_terminal_get_char_width(PulsarTerminal *t) { return t->cw; }
-int pulsar_terminal_get_char_height(PulsarTerminal *t) { return t->ch; }
-GtkAdjustment *pulsar_terminal_get_vadjustment(PulsarTerminal *t) { return t->adjustment; }
+int conpty_terminal_get_column_count(ConptyTerminal *t) { return t->cols; }
+int conpty_terminal_get_row_count(ConptyTerminal *t) { return t->rows; }
+int conpty_terminal_get_char_width(ConptyTerminal *t) { return t->cw; }
+int conpty_terminal_get_char_height(ConptyTerminal *t) { return t->ch; }
+GtkAdjustment *conpty_terminal_get_vadjustment(ConptyTerminal *t) { return t->adjustment; }
 static void adjustment_changed(GtkAdjustment *a, void *data) { (void)a; gtk_widget_queue_draw(GTK_WIDGET(data)); }
 static void unrealize(GtkWidget *widget) {
-    PULSAR_TERMINAL(widget)->closing = TRUE;
-    pulsar_terminal_terminate(PULSAR_TERMINAL(widget));
-    GTK_WIDGET_CLASS(pulsar_terminal_parent_class)->unrealize(widget);
+    CONPTY_TERMINAL(widget)->closing = TRUE;
+    conpty_terminal_terminate(CONPTY_TERMINAL(widget));
+    GTK_WIDGET_CLASS(conpty_terminal_parent_class)->unrealize(widget);
 }
 static void dispose(GObject *object) {
-    PulsarTerminal *t = PULSAR_TERMINAL(object);
-    pulsar_terminal_terminate(t);
+    ConptyTerminal *t = CONPTY_TERMINAL(object);
+    conpty_terminal_terminate(t);
     if (t->session) { g_weak_ref_set(&t->session->widget, NULL); t->session = NULL; }
     g_clear_object(&t->im); g_clear_object(&t->adjustment);
-    G_OBJECT_CLASS(pulsar_terminal_parent_class)->dispose(object);
+    G_OBJECT_CLASS(conpty_terminal_parent_class)->dispose(object);
 }
 static void finalize(GObject *object) {
-    PulsarTerminal *t = PULSAR_TERMINAL(object);
+    ConptyTerminal *t = CONPTY_TERMINAL(object);
     vterm_free(t->vt); pango_font_description_free(t->font); g_queue_clear_full(&t->history, g_free);
-    G_OBJECT_CLASS(pulsar_terminal_parent_class)->finalize(object);
+    G_OBJECT_CLASS(conpty_terminal_parent_class)->finalize(object);
 }
-static void pulsar_terminal_class_init(PulsarTerminalClass *klass) {
+static void conpty_terminal_class_init(ConptyTerminalClass *klass) {
     G_OBJECT_CLASS(klass)->dispose = dispose; G_OBJECT_CLASS(klass)->finalize = finalize;
     GTK_WIDGET_CLASS(klass)->unrealize = unrealize;
     signals[CHILD_EXITED] = g_signal_new("child-exited", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_INT);
     signals[BELL] = g_signal_new("bell", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
-static void pulsar_terminal_init(PulsarTerminal *t) {
+static void conpty_terminal_init(ConptyTerminal *t) {
     t->cols = 80; t->rows = 24; t->cursor_visible = TRUE;
     g_queue_init(&t->history);
     t->vt = vterm_new(t->rows, t->cols); vterm_set_utf8(t->vt, TRUE);
@@ -484,4 +484,4 @@ static void pulsar_terminal_init(PulsarTerminal *t) {
     GtkEventController *wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
     g_signal_connect(wheel,"scroll",G_CALLBACK(scroll),t); gtk_widget_add_controller(GTK_WIDGET(t),wheel);
 }
-GtkWidget *pulsar_terminal_new(void) { return g_object_new(PULSAR_TYPE_TERMINAL,NULL); }
+GtkWidget *conpty_terminal_new(void) { return g_object_new(CONPTY_TYPE_TERMINAL,NULL); }

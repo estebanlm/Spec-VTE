@@ -1,0 +1,79 @@
+name: Release native terminal
+
+# Builds the ConPTY GTK4 terminal library and publishes it as a GitHub Release.
+# A release is created when you push a tag such as `v0.1.0`.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  MSYS2_SYS: UCRT64
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            base-devel
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libvterm
+
+      - name: Configure & build
+        shell: msys2 {0}
+        run: |
+          cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/native
+
+      - name: Test (informational)
+        shell: msys2 {0}
+        env:
+          GSK_RENDERER: cairo
+        continue-on-error: true
+        run: |
+          ctest --test-dir build/native --output-on-failure
+
+      - name: Assemble distribution
+        shell: msys2 {0}
+        run: |
+          mkdir -p dist/bin dist/lib dist/include
+          cp build/native/libconpty-gtk4.dll   dist/bin/
+          cp build/native/libconpty-gtk4.dll.a dist/lib/
+          cp native/include/conpty-terminal.h  dist/include/
+          cp LICENSE dist/
+          cp native/README.md dist/README.md
+
+      - name: Zip distribution
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/* -DestinationPath "conpty-gtk4-$env:GITHUB_REF_NAME-ucrt64.zip"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: conpty-gtk4-${{ github.ref_name }}-ucrt64
+          path: conpty-gtk4-${{ github.ref_name }}-ucrt64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: conpty-gtk4-*-ucrt64.zip

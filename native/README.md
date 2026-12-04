@@ -1,11 +1,11 @@
-# Pulsar GTK4 terminal prototype
+# ConPTY GTK4 terminal prototype
 
 This library provides the Windows terminal widget for Spec-VTE. It combines
 GTK4/Pango/Cairo, libvterm 0.3 and ConPTY. Linux and macOS continue to use VTE;
 the Unix build here is for renderer development and deliberately cannot spawn
 processes.
 
-The public C ABI is in `include/pulsar-terminal.h`. Calls to this API must be
+The public C ABI is in `include/conpty-terminal.h`. Calls to this API must be
 made on the GTK main thread. Process startup and pipe I/O run on workers;
 output and process notifications are delivered on GLib's default main context.
 One widget owns one process session. Closing its native view terminates that
@@ -31,7 +31,7 @@ For a MINGW64 Pulsar build, use the MINGW64 shell and corresponding
 `mingw-w64-x86_64-*` packages throughout. Do not mix UCRT64 and MINGW64 DLLs.
 The build targets the ConPTY API introduced in Windows 10 1809.
 
-`libpulsar-terminal-gtk4.dll`, GTK4, libvterm and their runtime DLLs must be
+`libconpty-gtk4.dll`, GTK4, libvterm and their runtime DLLs must be
 visible to the Windows DLL loader when Pharo starts. During development,
 launch Pharo from the matching MSYS2 shell with the build directory on PATH.
 For distribution, package the DLL and its dependencies alongside the existing

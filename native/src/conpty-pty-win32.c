@@ -10,9 +10,9 @@
 #include <stdlib.h>
 #include <wchar.h>
 #include <string.h>
-#include "pulsar-pty.h"
+#include "conpty-pty.h"
 
-struct PulsarPty {
+struct ConptyPty {
     HPCON console;
     HANDLE input, output, process;
     DWORD pid;
@@ -56,10 +56,10 @@ static wchar_t *command_line(const char *const *argv) {
     return result;
 }
 
-PulsarPty *pulsar_pty_open(const char *const *argv, const char *cwd,
+ConptyPty *conpty_pty_open(const char *const *argv, const char *cwd,
                          int cols, int rows, char *error, size_t error_size) {
     HANDLE in_read = NULL, out_write = NULL;
-    PulsarPty *p = calloc(1, sizeof *p);
+    ConptyPty *p = calloc(1, sizeof *p);
     STARTUPINFOEXW startup = {0};
     PROCESS_INFORMATION process = {0};
     wchar_t *line = NULL, *directory = NULL;
@@ -113,11 +113,11 @@ fail:
     return NULL;
 }
 
-int pulsar_pty_read(PulsarPty *p, char *bytes, size_t size) {
+int conpty_pty_read(ConptyPty *p, char *bytes, size_t size) {
     DWORD n = 0;
     return ReadFile(p->output, bytes, (DWORD)size, &n, NULL) ? (int)n : 0;
 }
-int pulsar_pty_write(PulsarPty *p, const char *bytes, size_t size) {
+int conpty_pty_write(ConptyPty *p, const char *bytes, size_t size) {
     while (size) {
         DWORD n = 0;
         DWORD chunk = size > 0x7fffffff ? 0x7fffffff : (DWORD)size;
@@ -126,26 +126,26 @@ int pulsar_pty_write(PulsarPty *p, const char *bytes, size_t size) {
     }
     return 1;
 }
-void pulsar_pty_resize(PulsarPty *p, int cols, int rows) {
+void conpty_pty_resize(ConptyPty *p, int cols, int rows) {
     if (cols < 1 || rows < 1 || cols > 32767 || rows > 32767) return;
     AcquireSRWLockShared(&p->lock);
     if (p->console) ResizePseudoConsole(p->console, (COORD){(SHORT)cols, (SHORT)rows});
     ReleaseSRWLockShared(&p->lock);
 }
-uint32_t pulsar_pty_pid(PulsarPty *p) { return p->pid; }
-uint32_t pulsar_pty_wait(PulsarPty *p) {
+uint32_t conpty_pty_pid(ConptyPty *p) { return p->pid; }
+uint32_t conpty_pty_wait(ConptyPty *p) {
     DWORD status = 1;
     WaitForSingleObject(p->process, INFINITE);
     GetExitCodeProcess(p->process, &status);
     return status;
 }
-void pulsar_pty_terminate(PulsarPty *p) { TerminateProcess(p->process, 1); }
-void pulsar_pty_disconnect(PulsarPty *p) {
+void conpty_pty_terminate(ConptyPty *p) { TerminateProcess(p->process, 1); }
+void conpty_pty_disconnect(ConptyPty *p) {
     AcquireSRWLockExclusive(&p->lock);
     HPCON console = p->console; p->console = NULL;
     ReleaseSRWLockExclusive(&p->lock);
     if (console) ClosePseudoConsole(console);
 }
-void pulsar_pty_free(PulsarPty *p) {
+void conpty_pty_free(ConptyPty *p) {
     CloseHandle(p->input); CloseHandle(p->output); CloseHandle(p->process); free(p);
 }

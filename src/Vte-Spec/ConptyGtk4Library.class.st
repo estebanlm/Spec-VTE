@@ -1,5 +1,5 @@
 Class {
-	#name : 'PulsarTerminalLibrary',
+	#name : 'ConptyGtk4Library',
 	#superclass : 'FFILibrary',
 	#category : 'Vte-Spec-Backend',
 	#package : 'Vte-Spec',
@@ -7,19 +7,19 @@ Class {
 }
 
 { #category : 'terminal backend' }
-PulsarTerminalLibrary >> win32LibraryName [
+ConptyGtk4Library >> win32LibraryName [
 
-	^ 'libpulsar-terminal-gtk4.dll'
+	^ 'libconpty-gtk4.dll'
 ]
 
 { #category : 'terminal backend' }
-PulsarTerminalLibrary >> unix64LibraryName [
+ConptyGtk4Library >> unix64LibraryName [
 
-	^ FFIUnix64LibraryFinder findLibrary: 'libpulsar-terminal-gtk4.so'
+	^ FFIUnix64LibraryFinder findLibrary: 'libconpty-gtk4.so'
 ]
 
 { #category : 'terminal backend' }
-PulsarTerminalLibrary >> macLibraryName [
+ConptyGtk4Library >> macLibraryName [
 
 	self error: 'The ConPTY terminal backend is available only on Windows'
 ]
