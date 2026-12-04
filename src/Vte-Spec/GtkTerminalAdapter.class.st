@@ -189,6 +189,12 @@ GtkTerminalAdapter >> feedBytes: aByteArray [
 ]
 
 { #category : 'api' }
+GtkTerminalAdapter >> feedChild: aString [
+
+	self innerWidgetDo: [ :w | w feedChild: aString ]
+]
+
+{ #category : 'api' }
 GtkTerminalAdapter >> feedEscape: aString [
 
 	self innerWidgetDo: [ :w |
@@ -363,6 +369,12 @@ GtkTerminalAdapter >> spawnAsync: aCommand workingDirectory: workingDirectory ar
 			ready: readyBlock ]
 ]
 
+{ #category : 'private - accessing' }
+GtkTerminalAdapter >> terminalBackend [
+
+	^ terminalBackend ifNil: [ terminalBackend := GtkTerminalBackend forCurrentPlatform ]
+]
+
 { #category : 'api' }
 GtkTerminalAdapter >> terminateAllSpawns [
 
@@ -405,16 +417,4 @@ GtkTerminalAdapter >> wrapWord: aString [
 	^ aString size <= maxChars 
 		ifTrue: [ aString ]
 		ifFalse: [ aString withNoLineLongerThan: maxChars ].
-]
-
-{ #category : 'private - accessing' }
-GtkTerminalAdapter >> terminalBackend [
-
-	^ terminalBackend ifNil: [ terminalBackend := GtkTerminalBackend forCurrentPlatform ]
-]
-
-{ #category : 'api' }
-GtkTerminalAdapter >> feedChild: aString [
-
-	self innerWidgetDo: [ :w | w feedChild: aString ]
 ]

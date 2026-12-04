@@ -1,7 +1,12 @@
 Class {
 	#name : 'GtkConPtyTerminalBackend',
 	#superclass : 'GtkTerminalBackend',
-	#instVars : [ 'terminal', 'processId', 'spawnCallback', 'spawning' ],
+	#instVars : [
+		'terminal',
+		'processId',
+		'spawnCallback',
+		'spawning'
+	],
 	#category : 'Vte-Spec-Backend',
 	#package : 'Vte-Spec',
 	#tag : 'Backend'
@@ -11,12 +16,6 @@ Class {
 GtkConPtyTerminalBackend class >> supportsPlatform: aPlatform [
 
 	^ aPlatform isWindows
-]
-
-{ #category : 'terminal backend' }
-GtkConPtyTerminalBackend >> widgetClass [
-
-	^ GtkConPtyTerminal
 ]
 
 { #category : 'terminal backend' }
@@ -60,4 +59,10 @@ GtkConPtyTerminalBackend >> terminateAllSpawns [
 GtkConPtyTerminalBackend >> terminateProcess: pid [
 
 	processId = pid ifTrue: [ self terminateAllSpawns ]
+]
+
+{ #category : 'terminal backend' }
+GtkConPtyTerminalBackend >> widgetClass [
+
+	^ GtkConPtyTerminal
 ]

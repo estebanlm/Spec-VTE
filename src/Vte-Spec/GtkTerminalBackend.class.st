@@ -1,7 +1,9 @@
-"I select the platform implementation used by GtkTerminalAdapter. A backend
+"
+I select the platform implementation used by GtkTerminalAdapter. A backend
 owns process management and supplies a GTK terminal widget implementing the
 widget protocol used by the adapter. I do not load a native library during
-selection. Subclasses opt into platforms through supportsPlatform:."
+selection. Subclasses opt into platforms through supportsPlatform:.
+"
 Class {
 	#name : 'GtkTerminalBackend',
 	#superclass : 'Object',

@@ -7,19 +7,19 @@ Class {
 }
 
 { #category : 'terminal backend' }
-ConptyGtk4Library >> win32LibraryName [
+ConptyGtk4Library >> macLibraryName [
 
-	^ 'libconpty-gtk4.dll'
+	self error: 'The ConPTY terminal backend is available only on Windows'
 ]
 
 { #category : 'terminal backend' }
 ConptyGtk4Library >> unix64LibraryName [
 
-	^ FFIUnix64LibraryFinder findLibrary: 'libconpty-gtk4.so'
+	self error: 'The ConPTY terminal backend is available only on Windows'
 ]
 
 { #category : 'terminal backend' }
-ConptyGtk4Library >> macLibraryName [
+ConptyGtk4Library >> win32LibraryName [
 
-	self error: 'The ConPTY terminal backend is available only on Windows'
+	^ 'libconpty-gtk4.dll'
 ]
