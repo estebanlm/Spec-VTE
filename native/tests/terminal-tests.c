@@ -19,6 +19,35 @@ static void screen_and_resize(void) {
     g_assert_cmpint(conpty_terminal_get_row_count(t),==,5);
     g_object_unref(t);
 }
+static void font_selection(void) {
+    ConptyTerminal *t = CONPTY_TERMINAL(g_object_ref_sink(conpty_terminal_new()));
+    conpty_terminal_set_size(t,20,3);
+    char *initial = conpty_terminal_dup_font(t);
+    g_assert_nonnull(initial); g_free(initial);
+    int h0 = conpty_terminal_get_char_height(t);
+    g_assert_cmpint(conpty_terminal_get_char_width(t),>,0); g_assert_cmpint(h0,>,0);
+    conpty_terminal_set_font(t,"Monospace 20");
+    char *big = conpty_terminal_dup_font(t);
+    g_assert_nonnull(strstr(big,"20"));
+    int h1 = conpty_terminal_get_char_height(t);
+    g_assert_cmpint(h1,>,h0);
+    conpty_terminal_set_font(t,"Monospace 20"); /* same font: must not churn */
+    g_assert_cmpint(conpty_terminal_get_char_height(t),==,h1);
+    g_assert_cmpint(conpty_terminal_get_column_count(t),>,0);
+    g_free(big);
+    /* The GtkFontChooser path: a description (with features) is copied, not stolen. */
+    PangoFontDescription *desc = pango_font_description_from_string("Monospace 14");
+    pango_font_description_set_features(desc,"calt=off");
+    conpty_terminal_set_font_description(t,desc);
+    pango_font_description_free(desc);
+    PangoFontDescription *kept = conpty_terminal_dup_font_description(t);
+    char *kept_string = pango_font_description_to_string(kept);
+    g_assert_nonnull(strstr(kept_string,"14"));
+    g_assert_nonnull(strstr(kept_string,"calt=off"));
+    g_assert_cmpint(conpty_terminal_get_char_height(t),>,0);
+    g_free(kept_string); pango_font_description_free(kept);
+    g_object_unref(t);
+}
 static void realize_and_draw(void) {
     GtkWidget *window = gtk_window_new();
     ConptyTerminal *t = CONPTY_TERMINAL(conpty_terminal_new());
@@ -67,6 +96,7 @@ static void unsupported_transport(void) {
 int main(int argc,char **argv) {
     g_test_init(&argc,&argv,NULL); gtk_init();
     g_test_add_func("/terminal/screen-resize-alternate",screen_and_resize);
+    g_test_add_func("/terminal/font-selection",font_selection);
     g_test_add_func("/terminal/scrollback",scrollback);
     g_test_add_func("/terminal/realize-draw-destroy",realize_and_draw);
 #ifndef _WIN32

@@ -275,6 +275,24 @@ static void draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, void 
     }
     g_object_unref(layout);
 }
+static void update_cell_metrics(ConptyTerminal *t) {
+    PangoContext *context = gtk_widget_get_pango_context(GTK_WIDGET(t));
+    PangoFontMetrics *metrics = pango_context_get_metrics(context, t->font, pango_context_get_language(context));
+    int cw = PANGO_PIXELS_CEIL(pango_font_metrics_get_approximate_digit_width(metrics));
+    int ch = PANGO_PIXELS_CEIL(pango_font_metrics_get_ascent(metrics) + pango_font_metrics_get_descent(metrics));
+    pango_font_metrics_unref(metrics);
+    /* approximate_digit_width is only an estimate and often disagrees with the real
+     * advance width of a monospaced glyph, which leaves hairline gaps between
+     * box-drawing characters and drifts the grid. Measure an actual run instead. */
+    PangoLayout *layout = pango_layout_new(context);
+    pango_layout_set_font_description(layout, t->font);
+    pango_layout_set_text(layout, "MMMMMMMMMM", -1);
+    int pw = 0, ph = 0;
+    pango_layout_get_size(layout, &pw, &ph);
+    g_object_unref(layout);
+    if (pw > 0) cw = PANGO_PIXELS_CEIL((double)pw / 10.);
+    t->cw = MAX(1, cw); t->ch = MAX(1, ch);
+}
 void conpty_terminal_set_size(ConptyTerminal *t, int cols, int rows) {
     cols = CLAMP(cols, 1, 32767); rows = CLAMP(rows, 1, 32767);
     if (cols == t->cols && rows == t->rows) return;
@@ -415,6 +433,25 @@ void conpty_terminal_set_colors(ConptyTerminal *t, const GdkRGBA *fg, const GdkR
     }
     gtk_widget_queue_draw(GTK_WIDGET(t));
 }
+void conpty_terminal_set_font_description(ConptyTerminal *t, PangoFontDescription *description) {
+    if (!description) return;
+    if (t->font && pango_font_description_equal(t->font, description)) return;
+    pango_font_description_free(t->font);
+    t->font = pango_font_description_copy(description);
+    update_cell_metrics(t);
+    t->selected = FALSE;
+    int width = gtk_widget_get_width(GTK_WIDGET(t)), height = gtk_widget_get_height(GTK_WIDGET(t));
+    if (width > 0 && height > 0) conpty_terminal_set_size(t, MAX(1, width / t->cw), MAX(1, height / t->ch));
+    gtk_widget_queue_draw(GTK_WIDGET(t));
+}
+void conpty_terminal_set_font(ConptyTerminal *t, const char *font_description) {
+    if (!font_description) return;
+    PangoFontDescription *description = pango_font_description_from_string(font_description);
+    conpty_terminal_set_font_description(t, description);
+    pango_font_description_free(description);
+}
+char *conpty_terminal_dup_font(ConptyTerminal *t) { return pango_font_description_to_string(t->font); }
+PangoFontDescription *conpty_terminal_dup_font_description(ConptyTerminal *t) { return pango_font_description_copy(t->font); }
 char *conpty_terminal_dup_text(ConptyTerminal *t) {
     gsize capacity = ((gsize)t->cols * VTERM_MAX_CHARS_PER_CELL * 6 + 1) * t->rows + 1;
     char *text = g_malloc(capacity);
@@ -459,12 +496,10 @@ static void conpty_terminal_init(ConptyTerminal *t) {
     vterm_screen_set_callbacks(t->screen, &screen_callbacks, t);
     vterm_output_set_callback(t->vt, terminal_output, t);
     vterm_screen_enable_altscreen(t->screen, TRUE); vterm_screen_reset(t->screen, TRUE);
-    t->font = pango_font_description_from_string("Monospace 11");
-    PangoContext *context = gtk_widget_get_pango_context(GTK_WIDGET(t));
-    PangoFontMetrics *metrics = pango_context_get_metrics(context,t->font,pango_context_get_language(context));
-    t->cw = MAX(1,PANGO_PIXELS_CEIL(pango_font_metrics_get_approximate_digit_width(metrics)));
-    t->ch = MAX(1,PANGO_PIXELS_CEIL(pango_font_metrics_get_ascent(metrics)+pango_font_metrics_get_descent(metrics)));
-    pango_font_metrics_unref(metrics);
+    const char *requested_font = g_getenv("CONPTY_TERMINAL_FONT");
+    t->font = pango_font_description_from_string(
+        requested_font && *requested_font ? requested_font : "Monospace 11");
+    update_cell_metrics(t);
     gtk_widget_set_focusable(GTK_WIDGET(t), TRUE);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(t),draw,NULL,NULL);
     g_signal_connect(t,"resize",G_CALLBACK(resized),NULL);
