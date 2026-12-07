@@ -148,6 +148,18 @@ GtkConPtyTerminal >> ffiLibraryName [
 ]
 
 { #category : 'terminal backend' }
+GtkConPtyTerminal >> font: aPangoFontDescription [
+
+	self ffiCall: #(void conpty_terminal_set_font_description (self, PangoFontDescription *aPangoFontDescription)) module: ConptyGtk4Library
+]
+
+{ #category : 'terminal backend' }
+GtkConPtyTerminal >> fontNamed: aString [
+
+	self ffiCall: #(void conpty_terminal_set_font (self, const char *aString)) module: ConptyGtk4Library
+]
+
+{ #category : 'terminal backend' }
 GtkConPtyTerminal >> hyperlinkCheckAt: aPoint [
 
 	^ nil

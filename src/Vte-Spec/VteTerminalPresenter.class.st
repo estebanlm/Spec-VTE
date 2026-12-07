@@ -195,6 +195,12 @@ VteTerminalPresenter >> feedLine: aString [
 	^ self feed: aString, OSPlatform current lineEnding
 ]
 
+{ #category : 'terminal backend' }
+VteTerminalPresenter >> fontNamed: aString [
+
+	self withAdapterPerformOrDefer: [ :anAdapter | anAdapter fontNamed: aString ]
+]
+
 { #category : 'api - ansi' }
 VteTerminalPresenter >> foregroundColor: aColor [
 	"Set RGB color (modern terminals support it)"
