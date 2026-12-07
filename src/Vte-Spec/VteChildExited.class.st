@@ -18,6 +18,31 @@ VteChildExited class >> newStatus: aStatus [
 ]
 
 { #category : 'accessing' }
+VteChildExited >> exitCode [
+	"Answer the exit code as a VteExitCode. Signaled children answer the shell convention code (128 + signal number)."
+
+	^ self exitStatus exitCode
+]
+
+{ #category : 'accessing' }
+VteChildExited >> exitStatus [
+
+	^ VteExitStatus fromStatus: status
+]
+
+{ #category : 'testing' }
+VteChildExited >> isSuccess [
+
+	^ self exitStatus isSuccess
+]
+
+{ #category : 'accessing' }
+VteChildExited >> signalNumber [
+
+	  ^ self exitStatus signalNumber
+]
+
+{ #category : 'accessing' }
 VteChildExited >> status [
 
 	^ status

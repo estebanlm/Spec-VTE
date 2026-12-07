@@ -1,4 +1,6 @@
-"I retain the existing VTE process implementation for Unix platforms."
+"
+I retain the existing VTE process implementation for Unix platforms.
+"
 Class {
 	#name : 'GtkVteTerminalBackend',
 	#superclass : 'GtkTerminalBackend',

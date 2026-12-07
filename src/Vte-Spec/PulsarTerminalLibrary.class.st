@@ -7,9 +7,9 @@ Class {
 }
 
 { #category : 'terminal backend' }
-PulsarTerminalLibrary >> win32LibraryName [
+PulsarTerminalLibrary >> macLibraryName [
 
-	^ 'libpulsar-terminal-gtk4.dll'
+	self error: 'The ConPTY terminal backend is available only on Windows'
 ]
 
 { #category : 'terminal backend' }
@@ -19,7 +19,7 @@ PulsarTerminalLibrary >> unix64LibraryName [
 ]
 
 { #category : 'terminal backend' }
-PulsarTerminalLibrary >> macLibraryName [
+PulsarTerminalLibrary >> win32LibraryName [
 
-	self error: 'The ConPTY terminal backend is available only on Windows'
+	^ 'libpulsar-terminal-gtk4.dll'
 ]
