@@ -52,12 +52,34 @@ jobs:
       - name: Assemble distribution
         shell: msys2 {0}
         run: |
+          set -euo pipefail
           mkdir -p dist/bin dist/lib dist/include
+
           cp build/native/libconpty-gtk4.dll   dist/bin/
           cp build/native/libconpty-gtk4.dll.a dist/lib/
           cp native/include/conpty-terminal.h  dist/include/
           cp LICENSE dist/
           cp native/README.md dist/README.md
+
+          # libvterm is not part of the GTK runtime shipped with the app, so it
+          # has to travel with our DLL. Resolve the exact soname from the import
+          # table instead of hardcoding it, so a vterm bump cannot silently ship
+          # a stale or missing dependency.
+          vterm=$(objdump -p build/native/libconpty-gtk4.dll \
+                  | awk '/DLL Name/ {print $3}' | grep -i '^libvterm' | head -n1)
+          if [ -z "$vterm" ]; then
+            echo "::error::libconpty-gtk4.dll does not import a libvterm DLL" >&2
+            exit 1
+          fi
+          if [ ! -f "$MINGW_PREFIX/bin/$vterm" ]; then
+            echo "::error::$vterm not found in $MINGW_PREFIX/bin" >&2
+            exit 1
+          fi
+          cp "$MINGW_PREFIX/bin/$vterm" dist/bin/
+          echo "bundled $vterm"
+
+          echo "=== distribution contents ==="
+          find dist -type f -printf '%P\t%s bytes\n' | sort
 
       - name: Zip distribution
         shell: pwsh

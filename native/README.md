@@ -38,6 +38,15 @@ For distribution, package the DLL and its dependencies alongside the existing
 GTK runtime, respecting dependency licenses. Do not distribute an MSYS-linked
 binary as a substitute for a MinGW/UCRT binary.
 
+Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds on
+MSYS2/UCRT64 and attaches `conpty-gtk4-<tag>-ucrt64.zip` to the release. It
+contains `bin/libconpty-gtk4.dll`, `bin/libvterm-0.dll`, `lib/libconpty-gtk4.dll.a`,
+`include/conpty-terminal.h`, `LICENSE` and this README. GTK4 and its own
+dependencies are deliberately *not* bundled: they come from the GTK runtime
+already shipped with the app, and mixing two copies breaks the process.
+`libvterm` is not part of that runtime, so it is shipped here instead. Unpack
+both DLLs into the same directory that already holds `libgtk-4-1.dll`.
+
 After loading the modified Spec-VTE sources, the presenter API stays:
 
 ```smalltalk
