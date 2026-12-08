@@ -1,0 +1,107 @@
+name: Release native terminal
+
+# Builds the ConPTY GTK4 terminal library and publishes it as a GitHub Release.
+# A release is created when you push a tag such as `v0.1.0`.
+#
+# Built with the CLANG64 subsystem to match the toolchain used in development.
+# The exported ABI is identical to a UCRT64 build, and the library loads against
+# whichever MSYS2 subsystem the host application's GTK4 runtime came from.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  MSYS2_SYS: CLANG64
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 (CLANG64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            base-devel
+            mingw-w64-clang-x86_64-gcc
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-gtk4
+            mingw-w64-clang-x86_64-libvterm
+
+      - name: Configure & build
+        shell: msys2 {0}
+        run: |
+          cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/native
+
+      - name: Test (informational)
+        shell: msys2 {0}
+        env:
+          GSK_RENDERER: cairo
+        continue-on-error: true
+        run: |
+          ctest --test-dir build/native --output-on-failure
+
+      - name: Assemble distribution
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/bin dist/lib dist/include
+
+          cp build/native/libconpty-gtk4.dll   dist/bin/
+          cp build/native/libconpty-gtk4.dll.a dist/lib/
+          cp native/include/conpty-terminal.h  dist/include/
+          cp LICENSE dist/
+          cp native/README.md dist/README.md
+
+          # libvterm is not part of the GTK runtime itself, so it has to travel
+          # with our DLL. Resolve the exact soname from the import table instead
+          # of hardcoding it, so a vterm bump cannot silently ship a stale or
+          # missing dependency. The soname is the same in every MSYS2
+          # subsystem, so $MINGW_PREFIX is what keeps this build self-consistent:
+          # a clang64 DLL must never pick up a ucrt64 copy of the same name.
+          vterm=$(objdump -p build/native/libconpty-gtk4.dll \
+                  | awk '/DLL Name/ {print $3}' | grep -i '^libvterm' | head -n1)
+          if [ -z "$vterm" ]; then
+            echo "::error::libconpty-gtk4.dll does not import a libvterm DLL" >&2
+            exit 1
+          fi
+          if [ ! -f "$MINGW_PREFIX/bin/$vterm" ]; then
+            echo "::error::$vterm not found in $MINGW_PREFIX/bin" >&2
+            exit 1
+          fi
+          cp "$MINGW_PREFIX/bin/$vterm" dist/bin/
+          echo "bundled $vterm"
+
+          echo "=== distribution contents ==="
+          find dist -type f -printf '%P\t%s bytes\n' | sort
+
+      - name: Zip distribution
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/* -DestinationPath "conpty-gtk4-$env:GITHUB_REF_NAME-clang64.zip"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: conpty-gtk4-${{ github.ref_name }}-clang64
+          path: conpty-gtk4-${{ github.ref_name }}-clang64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: conpty-gtk4-*-clang64.zip

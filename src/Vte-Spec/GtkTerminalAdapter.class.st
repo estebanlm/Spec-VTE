@@ -211,6 +211,18 @@ GtkTerminalAdapter >> flushInputStream [
 	self flag: #TODO. "inform input"
 ]
 
+{ #category : 'api' }
+GtkTerminalAdapter >> font: aPangoFontDescription [
+
+	self innerWidgetDo: [ :w | w font: aPangoFontDescription ]
+]
+
+{ #category : 'api' }
+GtkTerminalAdapter >> fontNamed: aString [
+
+	self innerWidgetDo: [ :w | w fontNamed: aString ]
+]
+
 { #category : 'api - ansi' }
 GtkTerminalAdapter >> foregroundColor: aColor [
 

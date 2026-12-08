@@ -1,0 +1,14 @@
+# Pharo/Iceberg's Tonel writer emits CRLF on Windows, while the committed blobs
+# are LF. Declaring these as text with eol=crlf keeps the index LF (so commits
+# stay clean and Linux builds are unaffected) and the working copy CRLF, which
+# stops every package save from showing 17 phantom modified files.
+*.st text eol=crlf
+src/.properties text eol=crlf
+
+# The native C library is built on Linux CI as well: keep those files LF
+# everywhere so diffs never carry line-ending noise.
+*.c text eol=lf
+*.h text eol=lf
+*.yml text eol=lf
+CMakeLists.txt text eol=lf
+*.md text eol=lf
