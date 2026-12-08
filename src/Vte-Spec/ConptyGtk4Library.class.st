@@ -1,6 +1,6 @@
 Class {
 	#name : 'ConptyGtk4Library',
-	#superclass : 'FFILibrary',
+	#superclass : 'GObjectLibrary',
 	#category : 'Vte-Spec-Backend',
 	#package : 'Vte-Spec',
 	#tag : 'Backend'
