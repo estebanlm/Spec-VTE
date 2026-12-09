@@ -12,10 +12,11 @@ typedef struct {
     HANDLE process;
     GError *spawn_error;
     int spawn_count, exit_count, unrealize_count;
+    gboolean final_output_seen;
 } Fixture;
 
 static void pump(void) {
-    while (g_main_context_iteration(NULL, FALSE)) {}
+    g_main_context_iteration(NULL, FALSE);
     g_usleep(1000);
 }
 static void pump_for(int milliseconds) {
@@ -31,7 +32,9 @@ static void spawned(ConptyTerminal *terminal, int pid, GError *error, void *data
     }
 }
 static void exited(ConptyTerminal *terminal, int status, void *data) {
-    (void)terminal; (void)status; ((Fixture *)data)->exit_count++;
+    (void)status; Fixture *f = data; f->exit_count++;
+    char *text = conpty_terminal_dup_text(terminal);
+    f->final_output_seen = strstr(text, "session-final-output") != NULL; g_free(text);
 }
 static void unrealized(GtkWidget *widget, void *data) {
     (void)widget; ((Fixture *)data)->unrealize_count++;
@@ -133,6 +136,46 @@ static void close_pending_spawn(void) {
     close_fixture(&f);
     g_assert_cmpint(f.spawn_count, ==, 1);
 }
+static gboolean redraw_ready(void *data) {
+    (*(guint *)data)++;
+    return G_SOURCE_CONTINUE;
+}
+static gboolean idle_ran(void *data) {
+    *(gboolean *)data = TRUE;
+    return G_SOURCE_REMOVE;
+}
+static void output_before_redraw(void) {
+    Fixture f = {0}; create_fixture(&f);
+    guint redraws = 0;
+    gboolean low_idle_ran = FALSE;
+    GSource *redraw = g_idle_source_new(), *idle = g_idle_source_new();
+    /* Model a frame clock that is always ready: priority-200 work cannot run. */
+    g_source_set_priority(redraw, G_PRIORITY_HIGH_IDLE + 20);
+    g_source_set_callback(redraw, redraw_ready, &redraws, NULL);
+    g_source_attach(redraw, NULL);
+    g_source_set_callback(idle, idle_ran, &low_idle_ran, NULL);
+    g_source_attach(idle, NULL);
+    start_child(&f);
+    gboolean ready = wait_text(&f, "session-ready");
+    gboolean replied = FALSE;
+    if (ready) {
+        conpty_terminal_feed_child(f.terminal, "p", 1);
+        replied = wait_text(&f, "session-pong");
+        /* More than one output batch, followed by immediate exit. */
+        conpty_terminal_feed_child(f.terminal, "f", 1);
+    } else conpty_terminal_terminate(f.terminal);
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (!f.exit_count && g_get_monotonic_time() < deadline) pump();
+    gboolean exited_before_redraw_idle = f.exit_count == 1;
+    g_source_destroy(redraw); g_source_unref(redraw);
+    g_source_destroy(idle); g_source_unref(idle);
+    close_fixture(&f);
+    g_assert_true(ready); g_assert_true(replied);
+    g_assert_true(exited_before_redraw_idle);
+    g_assert_true(f.final_output_seen);
+    g_assert_false(low_idle_ran);
+    g_assert_cmpuint(redraws, >, 0);
+}
 int main(int argc, char **argv) {
     g_assert_cmpint(argc, >=, 2);
     session_child = argv[1];
@@ -141,5 +184,6 @@ int main(int argc, char **argv) {
     g_test_add_func("/terminal/panel/maximize-running-child", maximize_running_child);
     g_test_add_func("/terminal/panel/maximize-pending-spawn", maximize_pending_spawn);
     g_test_add_func("/terminal/panel/close-pending-spawn", close_pending_spawn);
+    g_test_add_func("/terminal/panel/output-before-redraw", output_before_redraw);
     return g_test_run();
 }

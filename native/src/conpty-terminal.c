@@ -6,6 +6,7 @@
 
 #define HISTORY_LIMIT 10000
 #define OUTPUT_LIMIT (1024 * 1024)
+#define OUTPUT_BATCH_LIMIT (64 * 1024)
 typedef struct { int cols; VTermScreenCell cells[]; } HistoryLine;
 typedef struct Session Session;
 struct _ConptyTerminal {
@@ -38,6 +39,13 @@ G_DEFINE_TYPE(ConptyTerminal, conpty_terminal, GTK_TYPE_DRAWING_AREA)
 enum { CHILD_EXITED, BELL, N_SIGNALS };
 static guint signals[N_SIGNALS];
 static const char stop_write;
+static GSource *terminal_dispatch_source_new(void) {
+    /* Deliver before GTK redraw (priority 120), but leave a scheduling gap
+     * between batches so a busy child cannot monopolize the main context. */
+    GSource *source = g_timeout_source_new(1);
+    g_source_set_priority(source, G_PRIORITY_HIGH_IDLE);
+    return source;
+}
 static void session_unref(gpointer data) {
     Session *s = data;
     if (!g_atomic_int_dec_and_test(&s->references)) return;
@@ -105,12 +113,16 @@ void conpty_terminal_feed_child(ConptyTerminal *t, const char *bytes, gssize len
 static gboolean consume_output(void *data) {
     Session *s = data;
     g_mutex_lock(&s->output_lock);
-    GByteArray *bytes = s->output; s->output = g_byte_array_new(); s->scheduled = FALSE;
+    gsize length = MIN(s->output->len, OUTPUT_BATCH_LIMIT);
+    GBytes *bytes = g_bytes_new(s->output->data, length);
+    g_byte_array_remove_range(s->output, 0, (guint)length);
+    gboolean more = s->output->len != 0;
+    s->scheduled = more;
     g_cond_broadcast(&s->output_drained);
     g_mutex_unlock(&s->output_lock);
     ConptyTerminal *t = g_weak_ref_get(&s->widget);
-    if (t) { conpty_terminal_feed(t, (const char *)bytes->data, bytes->len); g_object_unref(t); }
-    g_byte_array_unref(bytes); return G_SOURCE_REMOVE;
+    if (t) { conpty_terminal_feed(t, g_bytes_get_data(bytes, NULL), (gssize)length); g_object_unref(t); }
+    g_bytes_unref(bytes); return more ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
 }
 static void *read_worker(void *data) {
     Session *s = data; char bytes[8192]; int n;
@@ -121,8 +133,8 @@ static void *read_worker(void *data) {
             g_byte_array_append(s->output, (const guint8 *)bytes, (guint)n);
             if (!s->scheduled) {
                 s->scheduled = TRUE;
-                /* An idle source never runs inline on this worker. */
-                GSource *source = g_idle_source_new();
+                /* An attached source never runs inline on this worker. */
+                GSource *source = terminal_dispatch_source_new();
                 g_atomic_int_inc(&s->references);
                 g_source_set_callback(source, consume_output, s, session_unref);
                 g_source_attach(source, g_main_context_default()); g_source_unref(source);
@@ -145,8 +157,9 @@ static void *write_worker(void *data) {
 typedef struct { Session *session; uint32_t status; } ExitEvent;
 static gboolean child_done(void *data) {
     ExitEvent *event = data; Session *s = event->session;
-    /* Flush the final buffer even if a pending output idle has not run yet. */
-    consume_output(s);
+    /* Drain bounded batches before announcing exit; a pending output source
+     * may also help drain, but the final bytes must precede child-exited. */
+    if (consume_output(s) == G_SOURCE_CONTINUE) return G_SOURCE_CONTINUE;
     ConptyTerminal *t = g_weak_ref_get(&s->widget);
     if (t) {
         if (t->session == s) { t->session = NULL; g_signal_emit(t, signals[CHILD_EXITED], 0, (int)event->status); }
@@ -160,7 +173,7 @@ static void *reap_worker(void *data) {
     conpty_pty_disconnect(s->pty);
     g_async_queue_push(s->writes, (gpointer)&stop_write);
     g_thread_join(s->writer); g_thread_join(s->reader);
-    GSource *source = g_idle_source_new();
+    GSource *source = terminal_dispatch_source_new();
     ExitEvent *event = g_new(ExitEvent, 1); *event = (ExitEvent){s, status};
     g_source_set_callback(source, child_done, event, NULL);
     g_source_attach(source, g_main_context_default()); g_source_unref(source); return NULL;

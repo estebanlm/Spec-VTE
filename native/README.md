@@ -164,6 +164,20 @@ terminal view releases the widget and stops the child. It also covers maximizati
 while asynchronous startup is still pending. Libpanel is a test-only dependency;
 the terminal library itself does not link to it.
 
+Terminal output and child-exit delivery use GLib priority `G_PRIORITY_HIGH_IDLE`
+(100), ahead of GTK redraw work (normally 120). Default idle priority (200)
+can be starved by continuous redraws in a repository browser. Output delivery is
+limited to 64 KiB per dispatch and uses a 1 ms timeout source, leaving scheduling
+gaps for rendering under sustained output. Final output is drained in batches
+before `child-exited` is emitted; the 1 MiB reader backpressure limit remains.
+Pharo's `GQueueIdle>>gIdleAddFull:` must likewise use priority 100.
+
+The panel suite includes `output-before-redraw`: it keeps a priority-120 source
+ready continuously and proves that terminal startup output, input/reply, a
+256 KiB output burst, and child-exit delivery still work while ordinary
+priority-200 idle work cannot run. It also checks that the final output marker
+is present when the exit notification arrives and that redraw work gets turns.
+
 ## Current limits
 
 This is an initial implementation, not a validated replacement for VTE.
