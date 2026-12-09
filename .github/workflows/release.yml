@@ -38,11 +38,29 @@ jobs:
             mingw-w64-clang-x86_64-pkgconf
             mingw-w64-clang-x86_64-gtk4
             mingw-w64-clang-x86_64-libvterm
+            mingw-w64-clang-x86_64-libpanel
+
+      - name: Get Microsoft ConPTY runtime
+        shell: pwsh
+        run: |
+          $version = '1.25.261109001'
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/$version/microsoft.windows.console.conpty.$version.nupkg" -OutFile conpty.zip
+          Expand-Archive conpty.zip -DestinationPath build/conpty-package
+          New-Item -ItemType Directory -Path build/conpty-runtime | Out-Null
+          Copy-Item build/conpty-package/runtimes/win-x64/native/conpty.dll build/conpty-runtime/
+          Copy-Item build/conpty-package/build/native/runtimes/x64/OpenConsole.exe build/conpty-runtime/
+          foreach ($file in Get-ChildItem build/conpty-runtime) {
+            $signature = Get-AuthenticodeSignature $file.FullName
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              throw "Invalid Microsoft signature on $($file.Name)"
+            }
+          }
 
       - name: Configure & build
         shell: msys2 {0}
         run: |
-          cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCONPTY_RUNTIME_DIR="$(cygpath -m "$PWD/build/conpty-runtime")"
           cmake --build build/native
 
       - name: Test (informational)
@@ -57,13 +75,15 @@ jobs:
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          mkdir -p dist/bin dist/lib dist/include
+          mkdir -p dist/bin dist/lib dist/include dist/licenses
 
           cp build/native/libconpty-gtk4.dll   dist/bin/
           cp build/native/libconpty-gtk4.dll.a dist/lib/
           cp native/include/conpty-terminal.h  dist/include/
           cp LICENSE dist/
           cp native/README.md dist/README.md
+          cp build/conpty-runtime/conpty.dll build/conpty-runtime/OpenConsole.exe dist/bin/
+          cp native/licenses/ConPTY.txt dist/licenses/
 
           # libvterm is not part of the GTK runtime itself, so it has to travel
           # with our DLL. Resolve the exact soname from the import table instead

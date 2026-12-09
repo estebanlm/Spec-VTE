@@ -12,6 +12,52 @@
 #include <string.h>
 #include "conpty-pty.h"
 
+typedef HRESULT (WINAPI *CreateConsole)(COORD, HANDLE, HANDLE, DWORD, HPCON *);
+typedef HRESULT (WINAPI *ResizeConsole)(HPCON, COORD);
+typedef void (WINAPI *CloseConsole)(HPCON);
+static INIT_ONCE runtime_once = INIT_ONCE_STATIC_INIT;
+static CreateConsole create_console = CreatePseudoConsole;
+static ResizeConsole resize_console = ResizePseudoConsole;
+static CloseConsole close_console = ClosePseudoConsole;
+static DWORD runtime_error;
+static const char runtime_anchor;
+
+/* Prefer the app-local Microsoft redistributable, never a DLL from the current
+ * directory or PATH. Keep it loaded: sessions and reapers retain its handles. */
+static BOOL CALLBACK initialize_runtime(PINIT_ONCE once, PVOID parameter, PVOID *context) {
+    (void)once; (void)parameter; (void)context;
+    HMODULE owner = NULL;
+    wchar_t path[32768];
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)&runtime_anchor, &owner)) {
+        runtime_error = GetLastError(); return TRUE;
+    }
+    DWORD length = GetModuleFileNameW(owner, path, ARRAYSIZE(path));
+    if (!length || length >= ARRAYSIZE(path)) {
+        runtime_error = length ? ERROR_INSUFFICIENT_BUFFER : GetLastError(); return TRUE;
+    }
+    wchar_t *name = wcsrchr(path, L'\\');
+    if (!name || (size_t)(name + 1 - path) + ARRAYSIZE(L"conpty.dll") > ARRAYSIZE(path)) {
+        runtime_error = ERROR_INSUFFICIENT_BUFFER; return TRUE;
+    }
+    wcscpy(name + 1, L"conpty.dll");
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        DWORD error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) runtime_error = error;
+        return TRUE; /* No bundled runtime: retain the system implementation. */
+    }
+    HMODULE runtime = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!runtime) { runtime_error = GetLastError(); return TRUE; }
+    CreateConsole create = (CreateConsole)GetProcAddress(runtime, "ConptyCreatePseudoConsole");
+    ResizeConsole resize = (ResizeConsole)GetProcAddress(runtime, "ConptyResizePseudoConsole");
+    CloseConsole close = (CloseConsole)GetProcAddress(runtime, "ConptyClosePseudoConsole");
+    if (!create || !resize || !close) {
+        runtime_error = ERROR_PROC_NOT_FOUND; FreeLibrary(runtime); return TRUE;
+    }
+    create_console = create; resize_console = resize; close_console = close;
+    return TRUE;
+}
+
 struct ConptyPty {
     HPCON console;
     HANDLE input, output, process;
@@ -66,10 +112,12 @@ ConptyPty *conpty_pty_open(const char *const *argv, const char *cwd,
     SIZE_T bytes = 0;
     DWORD failure = ERROR_INVALID_PARAMETER;
     if (!p || !argv || !argv[0] || cols < 1 || rows < 1 || cols > 32767 || rows > 32767) goto fail;
+    InitOnceExecuteOnce(&runtime_once, initialize_runtime, NULL, NULL);
+    if (runtime_error) { failure = runtime_error; goto fail; }
     InitializeSRWLock(&p->lock);
     if (!CreatePipe(&in_read, &p->input, NULL, 0) ||
         !CreatePipe(&p->output, &out_write, NULL, 0)) { failure = GetLastError(); goto fail; }
-    HRESULT hr = CreatePseudoConsole((COORD){(SHORT)cols, (SHORT)rows}, in_read, out_write, 0, &p->console);
+    HRESULT hr = create_console((COORD){(SHORT)cols, (SHORT)rows}, in_read, out_write, 0, &p->console);
     if (FAILED(hr)) { failure = (DWORD)hr; goto fail; }
     CloseHandle(in_read); in_read = NULL;
     CloseHandle(out_write); out_write = NULL;
@@ -88,6 +136,9 @@ ConptyPty *conpty_pty_open(const char *const *argv, const char *cwd,
     directory = utf16(cwd);
     if (!line || (cwd && !directory)) { failure = ERROR_NO_UNICODE_TRANSLATION; goto fail; }
     startup.StartupInfo.cb = sizeof startup;
+    /* NULL standard handles ask ConPTY to supply its own, even when the host's
+     * stdout/stderr are redirected. bInheritHandles alone does not ensure this. */
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     if (!CreateProcessW(NULL, line, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT,
                         NULL, directory, &startup.StartupInfo, &process)) {
         failure = GetLastError(); goto fail;
@@ -106,7 +157,7 @@ fail:
     if (p) {
         /* No reader exists yet: close the read end before closing ConPTY. */
         if (p->output) { CloseHandle(p->output); p->output = NULL; }
-        if (p->console) ClosePseudoConsole(p->console);
+        if (p->console) close_console(p->console);
         if (p->input) CloseHandle(p->input);
         free(p);
     }
@@ -129,7 +180,7 @@ int conpty_pty_write(ConptyPty *p, const char *bytes, size_t size) {
 void conpty_pty_resize(ConptyPty *p, int cols, int rows) {
     if (cols < 1 || rows < 1 || cols > 32767 || rows > 32767) return;
     AcquireSRWLockShared(&p->lock);
-    if (p->console) ResizePseudoConsole(p->console, (COORD){(SHORT)cols, (SHORT)rows});
+    if (p->console) resize_console(p->console, (COORD){(SHORT)cols, (SHORT)rows});
     ReleaseSRWLockShared(&p->lock);
 }
 uint32_t conpty_pty_pid(ConptyPty *p) { return p->pid; }
@@ -144,7 +195,7 @@ void conpty_pty_disconnect(ConptyPty *p) {
     AcquireSRWLockExclusive(&p->lock);
     HPCON console = p->console; p->console = NULL;
     ReleaseSRWLockExclusive(&p->lock);
-    if (console) ClosePseudoConsole(console);
+    if (console) close_console(console);
 }
 void conpty_pty_free(ConptyPty *p) {
     CloseHandle(p->input); CloseHandle(p->output); CloseHandle(p->process); free(p);

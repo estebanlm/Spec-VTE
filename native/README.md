@@ -8,8 +8,13 @@ processes.
 The public C ABI is in `include/conpty-terminal.h`. Calls to this API must be
 made on the GTK main thread. Process startup and pipe I/O run on workers;
 output and process notifications are delivered on GLib's default main context.
-One widget owns one process session. Closing its native view terminates that
-session. The API reports Windows process exit codes through `child-exited`.
+One widget object owns one process session. Disposing that widget (or explicitly
+terminating it) ends the session. Temporary unrealize/re-realize cycles, including
+libpanel maximize/restore and reparenting, must not terminate it or mark it closed.
+Only the input method's native-widget binding follows realize/unrealize; it is
+attached after realization and detached before unrealization/disposal so Win32
+IME hooks do not outlive their surface or context.
+The API reports Windows process exit codes through `child-exited`.
 
 ## Build with MSYS2
 
@@ -28,6 +33,36 @@ ctest --test-dir build/native --output-on-failure
 ./build/native/terminal-demo.exe
 ```
 
+### ConPTY runtime and Windows 10 mouse support
+
+Release archives also include Microsoft's `conpty.dll` and `OpenConsole.exe`
+from the MIT-licensed `Microsoft.Windows.Console.ConPTY` NuGet package
+(currently pinned to `1.25.261109001`). Keep **both** files alongside
+`libconpty-gtk4.dll`. The transport loads this app-local runtime by absolute path;
+it does not search the current directory or PATH for `conpty.dll`. Creation,
+resize and close all use the same runtime.
+
+This is necessary on Windows 10: the system ConPTY in build 19045 consumes TUI
+mouse-mode requests and does not provide the mouse-input path OpenCode needs.
+The redistributable supports Windows 10 build 17763 and newer and preserves
+OpenCode's mouse modes and SGR wheel/click input. Without a bundled runtime,
+the transport falls back to the system ConPTY, with that system's limitations.
+A bundled runtime that exists but cannot load is an error, not a silent fallback.
+
+For a local build, extract the package, put
+`runtimes/win-x64/native/conpty.dll` and
+`build/native/runtimes/x64/OpenConsole.exe` in one directory, and configure with:
+
+```sh
+cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCONPTY_RUNTIME_DIR="C:/path/to/conpty-runtime"
+```
+
+The two files are copied into the build directory and included by `cmake --install`.
+Distributions must also retain `licenses/ConPTY.txt`. After replacing a native
+terminal DLL or runtime, restart Pharo; existing widgets and sessions keep their
+already-loaded code and runtime.
+
 UCRT64 builds and loads equally (verified: identical exported ABI, identical
 dependency set, and both load against the same GTK4 runtime): the library is
 plain C and neither toolchain adds compiler-specific runtime DLLs. What matters
@@ -45,7 +80,8 @@ binary as a substitute for a MinGW/UCRT binary.
 
 Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds on
 MSYS2/CLANG64 and attaches `conpty-gtk4-<tag>-clang64.zip` to the release. It
-contains `bin/libconpty-gtk4.dll`, `bin/libvterm-0.dll`, `lib/libconpty-gtk4.dll.a`,
+contains `bin/libconpty-gtk4.dll`, `bin/libvterm-0.dll`, `bin/conpty.dll`,
+`bin/OpenConsole.exe`, `licenses/ConPTY.txt`, `lib/libconpty-gtk4.dll.a`,
 `include/conpty-terminal.h`, `LICENSE` and this README. GTK4 and its own
 dependencies are deliberately *not* bundled: they come from the GTK runtime
 already shipped with the app, and mixing two copies breaks the process.
@@ -113,6 +149,21 @@ this repository: it builds MSYS2/CLANG64 and publishes a release on a `v*` tag.
 There is no CI job for the Unix renderer, so the Unix tests above have to be run
 by hand.
 
+With `CONPTY_RUNTIME_DIR` configured, Windows also runs `conpty-mouse` and
+`conpty-widget-mouse`. They verify OpenCode-style mode negotiation, raw SGR
+wheel/click/release transport, and motion/wheel controller handling through the
+actual widget, including coordinates, both wheel directions, no wheel release,
+and ignoring a zero vertical delta. The existing PowerShell test also exercises
+startup with redirected host standard handles.
+
+If `libpanel-1` is available at configure time, Windows runtime builds additionally
+run `conpty-panel-lifecycle`: a real `PanelDock`/`PanelFrame`/`PanelWidget` fixture
+maximizes and restores a live terminal repeatedly, proves the child remains
+responsive and focusable after each reparent, and verifies that releasing the
+terminal view releases the widget and stops the child. It also covers maximization and release
+while asynchronous startup is still pending. Libpanel is a test-only dependency;
+the terminal library itself does not link to it.
+
 ## Current limits
 
 This is an initial implementation, not a validated replacement for VTE.
@@ -126,7 +177,9 @@ parent environment; it does not start a login shell automatically.
 The GTK widget tests ran on Linux and the Win32 transport and process-test
 executable cross-compiled with MinGW GCC.
 
-Real Windows execution, Pharo/GTK integration, packaging and compatibility
+Windows 10 execution of rendering, PowerShell transport, and the mouse-mode/SGR
+widget path is covered by the native tests. Physical trackpad use in Pharo,
+packaging and broader compatibility
 with Codex, Claude Code, OpenCode and Pi still need validation. macOS continues
 using the existing VTE path and has not been exercised here.
 

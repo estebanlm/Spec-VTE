@@ -379,10 +379,12 @@ static void motion(GtkEventControllerMotion *controller, double x, double y, voi
 }
 static gboolean scroll(GtkEventControllerScroll *controller, double dx, double dy, void *data) {
     (void)dx; ConptyTerminal *t = data;
+    if (dy == 0) return FALSE;
     if (t->mouse_mode) {
         VTermModifier mod = modifiers(gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller)));
         int button = dy < 0 ? 4 : 5;
-        vterm_mouse_button(t->vt, button, TRUE, mod); vterm_mouse_button(t->vt, button, FALSE, mod);
+        /* Wheel steps are presses only; there is no wheel-button release. */
+        vterm_mouse_button(t->vt, button, TRUE, mod);
     } else gtk_adjustment_set_value(t->adjustment, gtk_adjustment_get_value(t->adjustment) + dy * 3);
     return TRUE;
 }
@@ -464,15 +466,26 @@ int conpty_terminal_get_char_width(ConptyTerminal *t) { return t->cw; }
 int conpty_terminal_get_char_height(ConptyTerminal *t) { return t->ch; }
 GtkAdjustment *conpty_terminal_get_vadjustment(ConptyTerminal *t) { return t->adjustment; }
 static void adjustment_changed(GtkAdjustment *a, void *data) { (void)a; gtk_widget_queue_draw(GTK_WIDGET(data)); }
+static void realize(GtkWidget *widget) {
+    GTK_WIDGET_CLASS(conpty_terminal_parent_class)->realize(widget);
+    gtk_im_context_set_client_widget(CONPTY_TERMINAL(widget)->im, widget);
+}
 static void unrealize(GtkWidget *widget) {
-    CONPTY_TERMINAL(widget)->closing = TRUE;
-    conpty_terminal_terminate(CONPTY_TERMINAL(widget));
+    ConptyTerminal *t = CONPTY_TERMINAL(widget);
+    if (t->im) {
+        gtk_im_context_focus_out(t->im);
+        gtk_im_context_set_client_widget(t->im, NULL);
+    }
     GTK_WIDGET_CLASS(conpty_terminal_parent_class)->unrealize(widget);
 }
 static void dispose(GObject *object) {
     ConptyTerminal *t = CONPTY_TERMINAL(object);
+    /* Unrealize is temporary during libpanel maximize/reparent. The process
+     * belongs to the widget object, not to one realization of its native view. */
+    t->closing = TRUE;
     conpty_terminal_terminate(t);
     if (t->session) { g_weak_ref_set(&t->session->widget, NULL); t->session = NULL; }
+    if (t->im) gtk_im_context_set_client_widget(t->im, NULL);
     g_clear_object(&t->im); g_clear_object(&t->adjustment);
     G_OBJECT_CLASS(conpty_terminal_parent_class)->dispose(object);
 }
@@ -483,6 +496,7 @@ static void finalize(GObject *object) {
 }
 static void conpty_terminal_class_init(ConptyTerminalClass *klass) {
     G_OBJECT_CLASS(klass)->dispose = dispose; G_OBJECT_CLASS(klass)->finalize = finalize;
+    GTK_WIDGET_CLASS(klass)->realize = realize;
     GTK_WIDGET_CLASS(klass)->unrealize = unrealize;
     signals[CHILD_EXITED] = g_signal_new("child-exited", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_INT);
     signals[BELL] = g_signal_new("bell", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 0);
@@ -504,7 +518,7 @@ static void conpty_terminal_init(ConptyTerminal *t) {
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(t),draw,NULL,NULL);
     g_signal_connect(t,"resize",G_CALLBACK(resized),NULL);
     g_signal_connect_object(t->adjustment,"value-changed",G_CALLBACK(adjustment_changed),t,0);
-    t->im = gtk_im_multicontext_new(); gtk_im_context_set_client_widget(t->im,GTK_WIDGET(t));
+    t->im = gtk_im_multicontext_new();
     g_signal_connect(t->im,"commit",G_CALLBACK(commit),t);
     GtkEventController *key = gtk_event_controller_key_new();
     g_signal_connect(key,"key-pressed",G_CALLBACK(key_pressed),t); gtk_widget_add_controller(GTK_WIDGET(t),key);
