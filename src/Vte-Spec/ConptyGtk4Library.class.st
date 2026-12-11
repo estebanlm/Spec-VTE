@@ -1,6 +1,9 @@
 Class {
 	#name : 'ConptyGtk4Library',
-	#superclass : 'GObjectLibrary',
+	#superclass : 'FFILibrary',
+	#instVars : [
+		'runner'
+	],
 	#category : 'Vte-Spec-Backend',
 	#package : 'Vte-Spec',
 	#tag : 'Backend'
@@ -10,6 +13,15 @@ Class {
 ConptyGtk4Library >> macLibraryName [
 
 	self error: 'The ConPTY terminal backend is available only on Windows'
+]
+
+{ #category : 'accessing' }
+ConptyGtk4Library >> runner [
+
+	^ runner ifNil: [ 
+		runner := TFProcessLocalWorker new
+			defaultWorker: GObjectLibrary naturalRunner;
+			yourself ]
 ]
 
 { #category : 'terminal backend' }
